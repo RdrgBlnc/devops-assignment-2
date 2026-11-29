@@ -2,7 +2,7 @@
 
 Run once from the repository root, with the old database still at src/vehicles.db:
 
-    python tools/export_seed.py
+    uv run tools/export_seed.py
 
 Writes:
     services/vehicles/seed/vehicles.csv
@@ -102,3 +102,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
