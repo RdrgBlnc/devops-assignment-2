@@ -1,0 +1,398 @@
+openapi: 3.1.0
+info:
+  title: Ruta7 vehicles service
+  version: 1.0.0
+  description: |
+    The vehicles of Ruta7 in seven Spanish cities, and the trucks and ships that move them
+    between cities. Owns the vehicles database. The reservations service calls
+    `GET /vehicles/{reg_num}` to price and check a vehicle before a booking.
+
+    Every error answer has the same body, `{"error": <code>, "message": <text>}`. Any
+    endpoint that needs the database answers 503 `database_unavailable` while the database
+    is waking up from pause.
+servers:
+  - url: https://rblanco-ieu2024-vehicles.grayriver-055251a6.swedencentral.azurecontainerapps.io
+    description: Azure Container Apps
+  - url: http://localhost:8001
+    description: docker compose
+tags:
+  - name: vehicles
+  - name: transport
+  - name: operations
+
+paths:
+  /health:
+    get:
+      tags: [operations]
+      summary: Whether the service can read and write its own database
+      description: Does not check the reservations service.
+      operationId: getHealth
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { service: vehicles, version: 3f2a9c1, status: ok, database: ok }
+        "503":
+          description: The database cannot be reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { service: vehicles, version: 3f2a9c1, status: unavailable, database: down }
+
+  /meta:
+    get:
+      tags: [vehicles]
+      summary: Allowed values of the list fields (for the UI's dropdowns)
+      operationId: getMeta
+      responses:
+        "200":
+          description: The allowed values
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Meta" }
+
+  /stats:
+    get:
+      tags: [vehicles]
+      summary: Counts for the enterprise dashboard
+      operationId: getStats
+      responses:
+        "200":
+          description: The counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VehicleStats" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /vehicles:
+    get:
+      tags: [vehicles]
+      summary: List vehicles, filtered, sorted and paged
+      operationId: listVehicles
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/VehicleStatus" } }
+        - { name: location, in: query, schema: { $ref: "#/components/schemas/Location" } }
+        - { name: type, in: query, schema: { $ref: "#/components/schemas/VehicleType" } }
+        - { name: category, in: query, schema: { $ref: "#/components/schemas/Category" } }
+        - { name: fuel, in: query, schema: { $ref: "#/components/schemas/Fuel" } }
+        - { name: color, in: query, schema: { type: string } }
+        - name: sort_by
+          in: query
+          schema: { type: string, enum: [price_asc, price_desc, km_asc, km_desc] }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: One page of vehicles
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VehiclePage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+    post:
+      tags: [vehicles]
+      summary: Register a new vehicle
+      operationId: createVehicle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewVehicle" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vehicle" }
+        "400":
+          description: |
+            The body is not a JSON object (`invalid_body`), has unknown fields (`invalid_field`),
+            misses required ones (`missing_fields`), has a wrong value (`invalid_value`), or
+            breaks a vehicle rule such as the seats of a car or the registration date
+            (`invalid_vehicle`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A vehicle with this reg_num or plate already exists (`vehicle_exists`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /vehicles/{reg_num}:
+    parameters:
+      - { $ref: "#/components/parameters/RegNum" }
+    get:
+      tags: [vehicles]
+      summary: One vehicle (called by the reservations service)
+      operationId: getVehicle
+      responses:
+        "200":
+          description: The vehicle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vehicle" }
+        "404": { $ref: "#/components/responses/VehicleNotFound" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+    patch:
+      tags: [vehicles]
+      summary: Change a vehicle's category, daily rate or status
+      description: The city only changes through a transport request.
+      operationId: updateVehicle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VehicleUpdate" }
+      responses:
+        "200":
+          description: The updated vehicle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vehicle" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/VehicleNotFound" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /transport:
+    post:
+      tags: [transport]
+      summary: Put a vehicle in the queue for a truck or ship to another city
+      description: |
+        A truck leaves with 4 vehicles and a ship with 2. A journey that needs several legs
+        (an island to another island) continues by itself when each leg departs.
+      operationId: requestTransport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransportRequest" }
+      responses:
+        "202":
+          description: Accepted; the vehicle is waiting (`queued`) or its batch left at once (`arrived`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransportResult" }
+        "400":
+          description: Bad body (`invalid_body`, `invalid_field`, `invalid_value`) or the vehicle is already there (`same_location`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/VehicleNotFound" }
+        "409":
+          description: The vehicle is not active (`vehicle_not_active`) or already queued (`already_queued`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The database is waking up (`database_unavailable`) or another request holds the queue (`queue_busy`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /transport/queue:
+    get:
+      tags: [transport]
+      summary: The batches waiting for enough vehicles to depart
+      operationId: getTransportQueue
+      responses:
+        "200":
+          description: The waiting batches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trips]
+                properties:
+                  trips:
+                    type: array
+                    items: { $ref: "#/components/schemas/PendingTrip" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+components:
+  parameters:
+    RegNum:
+      name: reg_num
+      in: path
+      required: true
+      description: Registration number (VIN), URL-encoded
+      schema: { type: string, maxLength: 32 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  responses:
+    BadRequest:
+      description: A query value or a body field is not valid (`invalid_query`, `invalid_body`, `invalid_field`, `invalid_value`)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    VehicleNotFound:
+      description: No vehicle with this reg_num (`vehicle_not_found`)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: vehicle_not_found, message: "No vehicle with reg_num 'NOPE'" }
+    DatabaseUnavailable:
+      description: The database is waking up from pause (`database_unavailable`); try again in a few seconds
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, description: Machine-readable code, e.g. vehicle_not_found }
+        message: { type: string, description: Text for a person }
+
+    Health:
+      type: object
+      required: [service, version, status, database]
+      properties:
+        service: { type: string, const: vehicles }
+        version: { type: string, description: Git commit SHA of the running image }
+        status: { type: string, enum: [ok, unavailable] }
+        database: { type: string, enum: [ok, down] }
+
+    Location:
+      type: string
+      enum: [madrid, barcelona, valencia, sevilla, malaga, tenerife, mallorca]
+    VehicleType: { type: string, enum: [car, van, suv, mini] }
+    VehicleStatus: { type: string, enum: [active, maintenance, retired] }
+    Category: { type: string, enum: [economy, midsize, luxury] }
+    Fuel: { type: string, enum: [petrol, diesel, electric, hybrid] }
+    Transmission: { type: string, enum: [manual, automatic] }
+
+    Vehicle:
+      type: object
+      required: [reg_num, type, brand, model, category, daily_rate, seat_num, plate, color,
+                 fuel, transmission, km, status, location, manufacture_date, registration_date]
+      properties:
+        reg_num: { type: string, maxLength: 32, example: 1HGCM82633A004352 }
+        type: { $ref: "#/components/schemas/VehicleType" }
+        brand: { type: string, maxLength: 50 }
+        model: { type: string, maxLength: 100 }
+        category: { $ref: "#/components/schemas/Category" }
+        daily_rate: { type: number, exclusiveMinimum: 0, example: 39.99 }
+        seat_num: { type: integer, minimum: 1, maximum: 100 }
+        plate: { type: string, maxLength: 16 }
+        color: { type: [string, "null"], maxLength: 30 }
+        fuel: { $ref: "#/components/schemas/Fuel" }
+        transmission: { $ref: "#/components/schemas/Transmission" }
+        km: { type: integer, minimum: 0 }
+        status: { $ref: "#/components/schemas/VehicleStatus" }
+        location: { $ref: "#/components/schemas/Location" }
+        manufacture_date: { type: string, format: date }
+        registration_date: { type: string, format: date }
+
+    NewVehicle:
+      type: object
+      additionalProperties: false
+      required: [reg_num, type, brand, model, plate, location, fuel, transmission, seat_num,
+                 manufacture_date, km, daily_rate, category]
+      properties:
+        reg_num: { type: string, minLength: 1, maxLength: 32 }
+        type: { $ref: "#/components/schemas/VehicleType" }
+        brand: { type: string, minLength: 1, maxLength: 50 }
+        model: { type: string, minLength: 1, maxLength: 100 }
+        plate: { type: string, minLength: 1, maxLength: 16 }
+        location: { $ref: "#/components/schemas/Location" }
+        fuel: { $ref: "#/components/schemas/Fuel" }
+        transmission: { $ref: "#/components/schemas/Transmission" }
+        seat_num:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: A car has 4 or 5 seats and a mini exactly 2.
+        manufacture_date: { type: string, format: date, description: Not in the future. }
+        registration_date:
+          type: string
+          format: date
+          description: Defaults to today; not before manufacture_date and at most 5 years after it.
+        km: { type: integer, minimum: 0, maximum: 10000000 }
+        daily_rate: { type: number, exclusiveMinimum: 0, maximum: 99999999.99 }
+        category: { $ref: "#/components/schemas/Category" }
+        color: { type: [string, "null"], maxLength: 30 }
+        status:
+          allOf: [{ $ref: "#/components/schemas/VehicleStatus" }]
+          default: active
+
+    VehicleUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        category: { $ref: "#/components/schemas/Category" }
+        daily_rate: { type: number, exclusiveMinimum: 0, maximum: 99999999.99 }
+        status: { $ref: "#/components/schemas/VehicleStatus" }
+
+    VehiclePage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Vehicle" }
+        total: { type: integer, description: Matching vehicles in all pages }
+        limit: { type: integer }
+        offset: { type: integer }
+
+    Meta:
+      type: object
+      required: [locations, types, statuses, categories, fuels, transmissions, colors, sort_options]
+      properties:
+        locations: { type: array, items: { $ref: "#/components/schemas/Location" } }
+        types: { type: array, items: { $ref: "#/components/schemas/VehicleType" } }
+        statuses: { type: array, items: { $ref: "#/components/schemas/VehicleStatus" } }
+        categories: { type: array, items: { $ref: "#/components/schemas/Category" } }
+        fuels: { type: array, items: { $ref: "#/components/schemas/Fuel" } }
+        transmissions: { type: array, items: { $ref: "#/components/schemas/Transmission" } }
+        colors: { type: array, items: { type: string } }
+        sort_options: { type: array, items: { type: string } }
+
+    VehicleStats:
+      type: object
+      required: [total_vehicles, available_vehicles, pending_trips]
+      properties:
+        total_vehicles: { type: integer }
+        available_vehicles: { type: integer, description: Vehicles with status active }
+        pending_trips: { type: integer, description: Truck or ship batches still waiting }
+
+    TransportRequest:
+      type: object
+      additionalProperties: false
+      required: [reg_num, destination]
+      properties:
+        reg_num: { type: string, minLength: 1, maxLength: 32 }
+        destination: { $ref: "#/components/schemas/Location" }
+
+    TransportResult:
+      type: object
+      required: [reg_num, destination, location, status]
+      properties:
+        reg_num: { type: string }
+        destination: { $ref: "#/components/schemas/Location" }
+        location:
+          allOf: [{ $ref: "#/components/schemas/Location" }]
+          description: Where the vehicle is now
+        status: { type: string, enum: [queued, arrived] }
+
+    PendingTrip:
+      type: object
+      required: [mode, origin, destination, queued, needed]
+      properties:
+        mode: { type: string, enum: [truck, ship] }
+        origin: { $ref: "#/components/schemas/Location" }
+        destination: { $ref: "#/components/schemas/Location" }
+        queued: { type: integer, description: Vehicles waiting for this batch }
+        needed: { type: integer, description: Vehicles the batch needs to depart (4 by truck, 2 by ship) }

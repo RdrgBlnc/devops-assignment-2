@@ -1,0 +1,396 @@
+openapi: 3.1.0
+info:
+  title: Ruta7 reservations service
+  version: 1.0.0
+  description: |
+    The customers of Ruta7 and their rentals. Owns the reservations database.
+
+    To book, it asks the vehicles service for the vehicle (`GET /vehicles/{reg_num}` in
+    the vehicles service's document) with a 2 s timeout, and takes the price from it. If
+    the vehicles service cannot answer, the booking is refused with 503
+    `vehicles_unavailable` and nothing is saved; every other endpoint keeps working.
+
+    Every error answer has the same body, `{"error": <code>, "message": <text>}`. Any
+    endpoint that needs the database answers 503 `database_unavailable` while the database
+    is waking up from pause.
+servers:
+  - url: https://rblanco-ieu2024-reservations.grayriver-055251a6.swedencentral.azurecontainerapps.io
+    description: Azure Container Apps
+  - url: http://localhost:8002
+    description: docker compose
+tags:
+  - name: customers
+  - name: rentals
+  - name: operations
+
+paths:
+  /health:
+    get:
+      tags: [operations]
+      summary: Whether the service can read and write its own database
+      description: Does not check the vehicles service, so it stays 200 while vehicles is down.
+      operationId: getHealth
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { service: reservations, version: 3f2a9c1, status: ok, database: ok }
+        "503":
+          description: The database cannot be reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /meta:
+    get:
+      tags: [rentals]
+      summary: Allowed values of the list fields (for the UI's dropdowns)
+      operationId: getMeta
+      responses:
+        "200":
+          description: The allowed values
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [locations, rental_statuses]
+                properties:
+                  locations: { type: array, items: { $ref: "#/components/schemas/Location" } }
+                  rental_statuses: { type: array, items: { $ref: "#/components/schemas/RentalStatus" } }
+
+  /stats:
+    get:
+      tags: [rentals]
+      summary: Counts for the enterprise dashboard
+      operationId: getStats
+      responses:
+        "200":
+          description: The counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active_rentals, total_customers]
+                properties:
+                  active_rentals: { type: integer }
+                  total_customers: { type: integer }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /customers:
+    get:
+      tags: [customers]
+      summary: List customers (the "pick a customer" sign-in), filtered and paged
+      operationId: listCustomers
+      parameters:
+        - { name: location, in: query, schema: { $ref: "#/components/schemas/Location" } }
+        - name: search
+          in: query
+          description: Part of the name, surname or email, ignoring case
+          schema: { type: string, maxLength: 100 }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: One page of customers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Customer" } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/InvalidQuery" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /customers/{customer_id}:
+    get:
+      tags: [customers]
+      summary: One customer
+      operationId: getCustomer
+      parameters:
+        - { name: customer_id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The customer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Customer" }
+        "404":
+          description: No customer with this id (`customer_not_found`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /rentals:
+    get:
+      tags: [rentals]
+      summary: List rentals, filtered and paged
+      operationId: listRentals
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/RentalStatus" } }
+        - { name: customer_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: car_reg_num, in: query, schema: { type: string, maxLength: 32 } }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: One page of rentals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Rental" } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/InvalidQuery" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+    post:
+      tags: [rentals]
+      summary: Book a vehicle (calls the vehicles service)
+      description: |
+        The client sends who, which vehicle and when; the daily rate comes from the vehicles
+        service and the total is days x rate. The new rental is `pending`.
+      operationId: createRental
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewRental" }
+      responses:
+        "201":
+          description: Booked
+          headers:
+            Location:
+              description: Address of the new rental, e.g. /rentals/153
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rental" }
+        "400":
+          description: |
+            Not a JSON object (`invalid_json`), unknown or missing fields (`invalid_field`,
+            `missing_field`), a wrong value (`invalid_value`), or dates that break a rental
+            rule, such as an end date not after the start date or a start in the past
+            (`invalid_rental`). The vehicles service is not called.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such customer (`customer_not_found`) or vehicle (`vehicle_not_found`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The vehicle is not active (`vehicle_not_active`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: |
+            The vehicles service did not answer in time, is down or answered an error
+            (`vehicles_unavailable`); nothing was saved. Or the database is waking up
+            (`database_unavailable`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error: vehicles_unavailable
+                message: The vehicles service is not available (timed out after 2.0s); try again in a moment
+
+  /rentals/{rental_id}:
+    parameters:
+      - { $ref: "#/components/parameters/RentalId" }
+    get:
+      tags: [rentals]
+      summary: One rental
+      operationId: getRental
+      responses:
+        "200":
+          description: The rental
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rental" }
+        "404": { $ref: "#/components/responses/RentalNotFound" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+    patch:
+      tags: [rentals]
+      summary: Change a rental's status or end date
+      description: |
+        Status changes: pending to confirmed or canceled, confirmed to active or canceled,
+        active to returned or canceled; returned and canceled are final. A new end date
+        recalculates the total at the rental's booked daily rate.
+      operationId: updateRental
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RentalUpdate" }
+      responses:
+        "200":
+          description: The updated rental
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rental" }
+        "400":
+          description: Bad body (`invalid_json`, `invalid_field`, `missing_field`, `invalid_value`) or end date not after the start (`invalid_rental`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/RentalNotFound" }
+        "409":
+          description: The status change is not allowed, or the rental is finished (`invalid_change`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+  /rentals/{rental_id}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/RentalId" }
+    post:
+      tags: [rentals]
+      summary: A customer cancels one of their own rentals
+      operationId: cancelRental
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [customer_id]
+              properties:
+                customer_id: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The canceled rental
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rental" }
+        "400":
+          description: Bad body (`invalid_json`, `invalid_field`, `invalid_value`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: The rental belongs to another customer (`not_your_rental`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/RentalNotFound" }
+        "409":
+          description: The rental is already returned or canceled (`invalid_change`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/DatabaseUnavailable" }
+
+components:
+  parameters:
+    RentalId:
+      name: rental_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  responses:
+    InvalidQuery:
+      description: A query value is not valid (`invalid_query`)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RentalNotFound:
+      description: No rental with this id (`rental_not_found`)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    DatabaseUnavailable:
+      description: The database is waking up from pause (`database_unavailable`); try again in a few seconds
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, description: Machine-readable code, e.g. rental_not_found }
+        message: { type: string, description: Text for a person }
+
+    Health:
+      type: object
+      required: [service, version, status, database]
+      properties:
+        service: { type: string, const: reservations }
+        version: { type: string, description: Git commit SHA of the running image }
+        status: { type: string, enum: [ok, unavailable] }
+        database: { type: string, enum: [ok, down] }
+
+    Location:
+      type: string
+      enum: [madrid, barcelona, valencia, sevilla, malaga, tenerife, mallorca]
+    RentalStatus:
+      type: string
+      enum: [pending, confirmed, active, returned, canceled]
+
+    Customer:
+      type: object
+      required: [id, name, surname, email, location]
+      properties:
+        id: { type: integer }
+        name: { type: string, maxLength: 50 }
+        surname: { type: string, maxLength: 50 }
+        email: { type: string, maxLength: 100 }
+        location: { $ref: "#/components/schemas/Location" }
+
+    Rental:
+      type: object
+      required: [id, customer_id, car_reg_num, start_date, end_date, daily_rate, total_price, status]
+      properties:
+        id: { type: integer }
+        customer_id: { type: integer }
+        car_reg_num:
+          type: string
+          maxLength: 32
+          description: reg_num of a vehicle in the vehicles service (not a foreign key)
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        daily_rate: { type: number, exclusiveMinimum: 0, description: The vehicle's rate when booked }
+        total_price: { type: number, description: Days x daily_rate }
+        status: { $ref: "#/components/schemas/RentalStatus" }
+
+    NewRental:
+      type: object
+      additionalProperties: false
+      required: [customer_id, car_reg_num, start_date, end_date]
+      properties:
+        customer_id: { type: integer, minimum: 1 }
+        car_reg_num: { type: string, minLength: 1, maxLength: 32 }
+        start_date: { type: string, format: date, description: Today or later }
+        end_date: { type: string, format: date, description: After start_date }
+
+    RentalUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        status: { $ref: "#/components/schemas/RentalStatus" }
+        end_date: { type: string, format: date }
