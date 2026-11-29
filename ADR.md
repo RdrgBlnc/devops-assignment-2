@@ -2,7 +2,7 @@
 
 ## [1]. Backend framework: Flask
 - Date: 23-9-2026
-- Status: Decided
+- Status: Superseded by [6]
 - Context: Needed a Python web framework for server-rendered HTML pages in a single-process app, with SQLite handled by hand instead of an ORM.
 - Decision: Use Flask with Jinja2 templates.
 - Alternatives considered: Django - rejected, its ORM and admin panel aren't needed here. FastAPI - rejected, it's built for JSON APIs, not HTML pages.
@@ -26,7 +26,7 @@
 
 ## [4]. Testing approach: business logic and routes
 - Date: 02-10-2026
-- Status: Decided
+- Status: Superseded by [9]
 - Context: Around 80% of methods are tested.
 - Decision: Prioritized the rental builder validation rules and the transport logic. Tested the DB layer against a real temporary SQLite file. Vehicle builder isn't tested as it contains same logic as rental, but it will be used a lot less often (rentals are created more often than new vehicles).
 - Alternatives considered: Testing all files, including routing and template - rejected as it would take a lot of time, and it is updated less frequently, so new bugs happen less often.
