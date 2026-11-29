@@ -8,7 +8,7 @@
 | Failed run | https://github.com/RdrgBlnc/devops-assignment-2/actions/runs/46253806092 (job "Deploy to Azure", step "Sign in to Azure (OpenID Connect)") |
 | Error | `AADSTS700213: No matching federated identity record found for presented assertion subject 'repo:RdrgBlnc@234140453/devops-assignment-2@1459963846:ref:refs/heads/main'` |
 | Cause | The managed identity `rblanco-ieu2024-github` trusted the subject `repo:RdrgBlnc/devops-assignment-2:ref:refs/heads/main`. GitHub's OIDC token now names the owner and the repository with their numeric ids, so Azure found no matching federated credential and refused the sign-in. Nothing was deployed. |
-| Fix | Updated the federated credential's subject to the exact one in the token (`az identity federated-credential update ... --subject "repo:RdrgBlnc@234140453/devops-assignment-2@1459963846:ref:refs/heads/main"`), still limited to runs on `main` of this repository, and corrected step 3 of `docs/azure_setup.md` (PR #14). |
+| Fix | Updated the federated credential's subject to the exact one in the token (`az identity federated-credential update ... --subject "repo:RdrgBlnc@234140453/devops-assignment-2@1459963846:ref:refs/heads/main"`), still limited to runs on `main` of this repository, and corrected step 3 of the setup guide, now in the README (PR #14). |
 | Fixed run | Same run, re-run of the failed jobs: https://github.com/RdrgBlnc/devops-assignment-2/actions/runs/46253806092/attempts/4 |
 
 ## Successful deployments on main
