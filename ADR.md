@@ -44,14 +44,22 @@
 - Date: 2026-11-18
 - Status: Decided
 - Context: Assignment 2 allows exactly two services, and ADR-2 already kept vehicles and reservations apart.
-- Decision: Vehicles owns vehicles and the transport queue, reservations owns customers and rentals.
-- Alternatives considered: A third transport service - rejected, only two containers are allowed.
-- Consequences: ADR-2 held, but a rental now needs the vehicles service to be operational.
+- Decision: Vehicles owns vehicles and the transport queue, reservations owns customers and rentals, both as JSON APIs behind a static UI. Booking calls `GET /vehicles/{reg_num}` with a 2 s timeout, and fails with 503 without saving if vehicles doesn't answer.
+- Alternatives considered: A third transport service - rejected, only two containers are allowed. Caching the vehicle - rejected, a stale price or status could be booked.
+- Consequences: ADR-2 held, only reg_num and the price cross the seam. Booking needs vehicles to be up, but the other reservations pages keep working without it.
 
 ## [7]. Data and migrations: one database per service
 - Date: 2026-11-20
 - Status: Decided
 - Context: Each service now needs its own SQL Server database, and schema changes must keep the existing data.
-- Decision: Each service applies numbered SQL files at startup and records them in a `schema_migrations` table, so each file runs once.
+- Decision: The SQLite data was exported to CSV seed files per service. Each service applies numbered SQL files at startup and records them with a checksum in `schema_migrations`, so each file runs once.
 - Alternatives considered: Alembic - rejected, a small runner of plain SQL files is simpler to explain. Recreating the schema on every boot - rejected, it deletes new created data from users.
-- Consequences: The foreign key from rentals to vehicles is gone, so the car is checked over HTTP when booking.
+- Consequences: The foreign key from rentals to vehicles is gone, so the car is checked over HTTP when booking. A bad migration is fixed with a new one, or by Azure SQL point-in-time restore if data was damaged.
+
+## [8]. Serverless hosting on Azure
+- Date: 2026-11-25
+- Status: Decided
+- Context: The system must cost nothing while idle and be deployed only by the pipeline.
+- Decision: Container Apps on the Consumption plan with 0 to 1 replicas, Azure SQL serverless on the free offer, a Storage static website for the UI and images on GHCR, deployed with Azure CLI commands.
+- Alternatives considered: Bicep or Terraform - rejected, a few CLI commands are simpler for two apps. Azure Container Registry - rejected, it has a fixed monthly cost.
+- Consequences: Idle costs almost nothing, but the first request waits up to a minute for the container and the database, so the code retries and the UI shows "starting up". At 100x traffic it would need more replicas, migrations in the pipeline and a database outside the free offer.
