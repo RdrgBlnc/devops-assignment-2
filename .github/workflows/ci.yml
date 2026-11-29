@@ -1,6 +1,8 @@
 # Continuous integration: runs on every pull request into main and every push to main.
 # For each service: lint, then the full test suite against a real SQL Server, failing
-# below 70% coverage. Then both images are built (not pushed: that is the CD workflow).
+# below 70% coverage (the suite also validates the service's openapi.yaml). system.yaml is
+# checked against its schema and the code. Then both images are built (not pushed: that is
+# the CD workflow).
 name: CI
 
 on:
@@ -87,11 +89,18 @@ jobs:
           if-no-files-found: ignore
 
   ui:
-    name: Check UI scripts
+    name: Check UI scripts and system.yaml
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: system.yaml matches the schema, the code, compose and the CD workflow
+        run: |
+          pip install PyYAML==6.0.2 jsonschema==4.26.0
+          python tools/check_system.py
       - name: JavaScript syntax
         run: for f in ui/js/*.js; do node --check "$f"; done
       - name: write_ui_config.py produces a valid config.js
