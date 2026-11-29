@@ -1,0 +1,183 @@
+# Continuous deployment: runs only after the CI workflow has passed for a push to main,
+# and deploys exactly that commit. Signs in to Azure as the managed identity
+# rblanco-ieu2024-github through OpenID Connect: no Azure password is stored.
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write   # push the images to GitHub Container Registry
+  id-token: write   # OpenID Connect token for the Azure sign-in
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false   # never stop a deployment half way
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}
+  PREFIX: rblanco-ieu2024
+  RESOURCE_GROUP: rg-rblanco-ieu2024
+  ENVIRONMENT: rblanco-ieu2024-env
+  STORAGE_ACCOUNT: rblancoieu2024ui
+  UI_ORIGIN: https://rblancoieu2024ui.z1.web.core.windows.net
+
+jobs:
+  images:
+    name: Push images
+    # CI passed, and it ran for a push to main (not for a pull request)
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        service: [vehicles, reservations]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}   # the commit CI tested, not whatever main is now
+
+      - name: Sign in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push, tagged with the commit SHA
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ruta7-${{ matrix.service }}"
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${SHA}" \
+            -t "${image}:${SHA}" -t "${image}:latest" services/${{ matrix.service }}
+          docker push "${image}:${SHA}"
+          docker push "${image}:latest"
+
+      - name: Image can be pulled without signing in
+        run: |
+          docker logout ghcr.io
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ruta7-${{ matrix.service }}:${SHA}"
+          if ! docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "::error::$image is private, so Azure cannot pull it. Make the package public once:"
+            echo "::error::GitHub > your profile > Packages > ruta7-${{ matrix.service }} > Package settings > Change visibility > Public. Then re-run this workflow."
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy to Azure
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Sign in to Azure (OpenID Connect)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Azure CLI extension for Container Apps
+        run: az extension add --name containerapp --upgrade --only-show-errors
+
+      # Creates the app on the first run, updates it afterwards. Scale 0..1: nothing runs
+      # while idle, and the migrations at start-up never run in two replicas at once.
+      # DATABASE_URL is a Container Apps secret, read by the app through secretref.
+      - name: Deploy the vehicles service
+        env:
+          DATABASE_URL: ${{ secrets.VEHICLES_DATABASE_URL }}
+        run: |
+          app="$PREFIX-vehicles"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ruta7-vehicles:${SHA}"
+          env_vars=(PORT=8000 "GIT_SHA=$SHA" "CORS_ORIGIN=$UI_ORIGIN" DATABASE_URL=secretref:database-url)
+          if az containerapp show -n "$app" -g "$RESOURCE_GROUP" > /dev/null 2>&1; then
+            az containerapp secret set -n "$app" -g "$RESOURCE_GROUP" \
+              --secrets "database-url=$DATABASE_URL" --output none
+            az containerapp update -n "$app" -g "$RESOURCE_GROUP" --image "$image" \
+              --min-replicas 0 --max-replicas 1 --set-env-vars "${env_vars[@]}" --output none
+          else
+            az containerapp create -n "$app" -g "$RESOURCE_GROUP" --environment "$ENVIRONMENT" \
+              --image "$image" --ingress external --target-port 8000 \
+              --cpu 0.25 --memory 0.5Gi --min-replicas 0 --max-replicas 1 \
+              --secrets "database-url=$DATABASE_URL" --env-vars "${env_vars[@]}" --output none
+          fi
+          fqdn=$(az containerapp show -n "$app" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "VEHICLES_URL=https://$fqdn" >> "$GITHUB_ENV"
+
+      - name: Deploy the reservations service
+        env:
+          DATABASE_URL: ${{ secrets.RESERVATIONS_DATABASE_URL }}
+        run: |
+          app="$PREFIX-reservations"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ruta7-reservations:${SHA}"
+          env_vars=(PORT=8000 "GIT_SHA=$SHA" "CORS_ORIGIN=$UI_ORIGIN" DATABASE_URL=secretref:database-url
+                    "VEHICLES_URL=$VEHICLES_URL" VEHICLES_TIMEOUT_S=2)
+          if az containerapp show -n "$app" -g "$RESOURCE_GROUP" > /dev/null 2>&1; then
+            az containerapp secret set -n "$app" -g "$RESOURCE_GROUP" \
+              --secrets "database-url=$DATABASE_URL" --output none
+            az containerapp update -n "$app" -g "$RESOURCE_GROUP" --image "$image" \
+              --min-replicas 0 --max-replicas 1 --set-env-vars "${env_vars[@]}" --output none
+          else
+            az containerapp create -n "$app" -g "$RESOURCE_GROUP" --environment "$ENVIRONMENT" \
+              --image "$image" --ingress external --target-port 8000 \
+              --cpu 0.25 --memory 0.5Gi --min-replicas 0 --max-replicas 1 \
+              --secrets "database-url=$DATABASE_URL" --env-vars "${env_vars[@]}" --output none
+          fi
+          fqdn=$(az containerapp show -n "$app" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "RESERVATIONS_URL=https://$fqdn" >> "$GITHUB_ENV"
+
+      - name: Upload the UI with the services' addresses
+        run: |
+          python3 tools/write_ui_config.py --vehicles-url "$VEHICLES_URL" --reservations-url "$RESERVATIONS_URL"
+          cat ui/js/config.js
+          # no-cache: browsers check for a new version, so a redeploy takes effect at once
+          az storage blob upload-batch --account-name "$STORAGE_ACCOUNT" --auth-mode key \
+            --destination '$web' --source ui --overwrite \
+            --content-cache-control "no-cache" --output none --only-show-errors
+
+      # The first request after idle starts the container and may wait about a minute
+      # for the database to resume, so each check allows up to 5 minutes.
+      - name: Health check
+        run: |
+          check() {
+            local name=$1 url=$2
+            for i in $(seq 1 30); do
+              code=$(curl -s -o /tmp/health.json -w '%{http_code}' --max-time 60 "$url" || true)
+              if [ "$code" = "200" ]; then
+                echo "$name: 200 after $i attempt(s): $(cat /tmp/health.json)"
+                grep -q "\"version\":\"$SHA\"" /tmp/health.json || { echo "::error::$name runs another version"; return 1; }
+                return 0
+              fi
+              echo "$name: attempt $i answered ${code:-no answer}, retrying in 10 s"
+              sleep 10
+            done
+            echo "::error::$name did not answer 200 on $url"
+            return 1
+          }
+          check vehicles "$VEHICLES_URL/health"
+          check reservations "$RESERVATIONS_URL/health"
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$UI_ORIGIN/")
+          echo "UI: $code"
+          test "$code" = "200"
+
+      - name: Start-up logs (migrations and seed)
+        if: always()
+        run: |
+          for svc in vehicles reservations; do
+            echo "===== $PREFIX-$svc"
+            az containerapp logs show -n "$PREFIX-$svc" -g "$RESOURCE_GROUP" --type console --tail 40 --format text || true
+          done
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Deployed ${SHA}"
+            echo "- UI: $UI_ORIGIN"
+            echo "- vehicles: $VEHICLES_URL/health"
+            echo "- reservations: $RESERVATIONS_URL/health"
+          } >> "$GITHUB_STEP_SUMMARY"
