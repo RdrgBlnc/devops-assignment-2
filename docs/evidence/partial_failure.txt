@@ -1,0 +1,63 @@
+﻿Partial failure test (Docker Compose), 2026-11-29 23:15
+
+== both services up
+{"database":"ok","service":"vehicles","status":"ok","version":"dev"}
+
+{"database":"ok","service":"reservations","status":"ok","version":"dev"}
+
+
+== rentals in the database before
+151
+
+
+== docker compose stop vehicles
+SERVICE        STATE
+reservations   running
+sql            running
+ui             running
+
+
+== reservations /health with vehicles down
+{"database":"ok","service":"reservations","status":"ok","version":"dev"}
+
+
+== GET /customers with vehicles down
+HTTP 200
+
+
+== POST /rentals with vehicles down
+HTTP/1.1 503 SERVICE UNAVAILABLE
+Server: gunicorn
+Date: Sun, 29 Nov 2026 22:16:03 GMT
+Connection: keep-alive
+Content-Type: application/json
+Content-Length: 122
+Access-Control-Allow-Origin: http://localhost:8080
+
+{"error":"vehicles_unavailable","message":"The vehicles service is not available (not reachable); try again in a moment"}
+
+
+== rentals in the database after (same number: nothing saved)
+151
+
+
+== reservations log
+2026-11-29 22:15:54,756 INFO request: GET /health -> 200 in 43.3 ms
+2026-11-29 22:15:55,041 INFO request: GET /customers -> 200 in 55.0 ms
+2026-11-29 22:16:03,076 WARNING vehicles_client: vehicles service not reachable: GET http://vehicles:8000/vehicles/0207J46X7006KL75H: HTTPConnectionPool(host='vehicles', port=8000): Max retries exceeded with url: /vehicles/0207J46X7006KL75H (Caused by NameResolutionError("HTTPConnection(host='vehicles', port=8000): Failed to resolve 'vehicles' ([Errno -2] Name or service not known)"))
+2026-11-29 22:16:03,077 INFO request: POST /rentals -> 503 in 7877.8 ms
+2026-11-29 22:16:03,242 INFO request: GET /rentals -> 200 in 33.2 ms
+
+
+== POST /rentals after vehicles is back (no restart of reservations)
+HTTP/1.1 201 CREATED
+Server: gunicorn
+Date: Sun, 29 Nov 2026 22:17:00 GMT
+Connection: keep-alive
+Content-Type: application/json
+Content-Length: 170
+Location: /rentals/152
+Access-Control-Allow-Origin: http://localhost:8080
+
+{"car_reg_num":"0207J46X7006KL75H","customer_id":1,"daily_rate":56.09,"end_date":"2026-12-04","id":152,"start_date":"2026-12-02","status":"pending","total_price":112.18}
+

@@ -45,7 +45,8 @@ curl.exe -i -X POST http://localhost:8002/rentals -H "Content-Type: application/
 docker compose logs reservations --tail 5
 ```
 **Expect:** reservations `/health` is `ok` and `/customers` answers 200 (it does not need
-vehicles); the `POST` answers `HTTP/1.1 503` with `"error":"vehicles_unavailable"` at once,
+vehicles); the `POST` answers `HTTP/1.1 503` with `"error":"vehicles_unavailable"` within
+about 10 s (Docker first fails to look up the stopped `vehicles` name),
 and no rental is created; the log shows `vehicles service not reachable` and
 `POST /rentals -> 503`.
 

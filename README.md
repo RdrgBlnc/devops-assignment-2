@@ -38,8 +38,8 @@ key, and the booking code asks the vehicles service instead (ADR-6, ADR-7).
 `system.yaml` describes the whole system in machine-readable form and CI checks it against
 the code.
 
-**When vehicles is down**, booking fails at once with 503 `vehicles_unavailable` and
-nothing is saved; customers, their rentals, cancelling and changing dates keep working,
+**When vehicles is down**, booking fails with 503 `vehicles_unavailable` and nothing
+is saved; customers, their rentals, cancelling and changing dates keep working,
 and the enterprise dashboard shows the vehicle numbers as "unavailable". The other way
 round, vehicles needs nothing from reservations. See `docs/partial_failure.md`.
 
