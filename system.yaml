@@ -1,0 +1,89 @@
+# yaml-language-server: $schema=./system.schema.json
+# Ruta7: car rental in seven Spanish cities, split into two services.
+# Checked against the schema, the code, docker-compose.yml and the CD workflow by
+# tools/check_system.py, which CI runs on every pull request.
+student: rblanco.ieu2024
+prefix: rblanco-ieu2024
+public_url: https://rblancoieu2024ui.z1.web.core.windows.net
+
+ui:
+  path: ui
+  storage_account: rblancoieu2024ui
+  calls: [vehicles, reservations]
+
+azure:
+  resource_group: rg-rblanco-ieu2024
+  container_apps_environment: rblanco-ieu2024-env
+  sql_server: rblanco-ieu2024-sql
+  registry: ghcr.io/rdrgblnc
+
+services:
+  vehicles:
+    description: >-
+      The vehicles in each city and the trucks and ships that move them between cities
+      (transport queue). Owns the vehicles database.
+    path: services/vehicles
+    openapi: services/vehicles/openapi.yaml
+    port_default: 8000
+    health: /health
+    migrations: services/vehicles/migrations
+    env:
+      PORT: { default: 8000, description: Port the service listens on }
+      DATABASE_URL:
+        secret: true
+        description: Connection string of the vehicles database (mssql+pymssql://user:password@host:1433/db)
+      CORS_ORIGIN:
+        default: "http://localhost:8080"
+        description: Address of the UI, the only browser origin allowed (comma-separated list; * is refused)
+      GIT_SHA: { default: dev, description: "Commit SHA of the running image, reported by /health" }
+      DB_RETRY_TOTAL_S:
+        default: 90
+        description: Seconds to keep retrying the database at start-up, while it resumes from pause
+      DB_REQUEST_WAIT_S:
+        default: 20
+        description: Seconds a request waits for the database before answering 503 database_unavailable
+    calls: []
+    azure:
+      container_app: rblanco-ieu2024-vehicles
+      sql_database: rblanco-ieu2024-vehicles-db
+
+  reservations:
+    description: >-
+      Customers and their rentals; checks and prices each booked vehicle with the vehicles
+      service. Owns the reservations database.
+    path: services/reservations
+    openapi: services/reservations/openapi.yaml
+    port_default: 8000
+    health: /health
+    migrations: services/reservations/migrations
+    env:
+      PORT: { default: 8000, description: Port the service listens on }
+      DATABASE_URL:
+        secret: true
+        description: Connection string of the reservations database (mssql+pymssql://user:password@host:1433/db)
+      CORS_ORIGIN:
+        default: "http://localhost:8080"
+        description: Address of the UI, the only browser origin allowed (comma-separated list; * is refused)
+      GIT_SHA: { default: dev, description: "Commit SHA of the running image, reported by /health" }
+      DB_RETRY_TOTAL_S:
+        default: 90
+        description: Seconds to keep retrying the database at start-up, while it resumes from pause
+      DB_REQUEST_WAIT_S:
+        default: 20
+        description: Seconds a request waits for the database before answering 503 database_unavailable
+      VEHICLES_URL:
+        default: "http://vehicles:8000"
+        description: Base URL of the vehicles service
+      VEHICLES_TIMEOUT_S: { default: 2, description: Timeout in seconds for calls to the vehicles service }
+    calls:
+      - service: vehicles
+        url_env: VEHICLES_URL
+        endpoints: ["GET /vehicles/{reg_num}"]
+        timeout_s: 2
+        on_failure: >-
+          The booking is refused with 503 vehicles_unavailable and nothing is saved; the UI
+          shows "The vehicles service is not available ... try again in a moment". Customers,
+          their rentals, cancelling and changing dates keep working.
+    azure:
+      container_app: rblanco-ieu2024-reservations
+      sql_database: rblanco-ieu2024-reservations-db
