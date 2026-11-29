@@ -34,11 +34,10 @@ def check_transition(current: str, new: str) -> None:
         raise ValueError(f"A {current} rental cannot become {new}; it can become: {options}")
 
 
-def new_total_price(total_price: float, start_date: date, old_end: date, new_end: date) -> float:
-    """The price after changing the end date, at the same daily rate as before."""
+def new_total_price(daily_rate: float, start_date: date, new_end: date) -> float:
+    """The price after changing the end date, at the daily rate agreed at booking."""
     if new_end <= start_date:
         raise ValueError("end_date must be after start_date")
-    daily_rate = total_price / (old_end - start_date).days
     total = round(daily_rate * (new_end - start_date).days, 2)
     if total > MAX_TOTAL_PRICE:
         raise ValueError("the rental is too long: the total price is too large")
@@ -62,6 +61,7 @@ class Rental:
     car_reg_num: str  # reg_num of a vehicle in the vehicles service, e.g. "1HCM82633A004352"
     start_date: date  # e.g. date(2026, 11, 1)
     end_date: date  # e.g. date(2026, 11, 5)
+    daily_rate: float  # the vehicle's rate when booked, e.g. 39.99
     total_price: float  # e.g. 199.95
     status: RentalStatus  # RentalStatus.pending
 
@@ -140,6 +140,7 @@ class RentalBuilder:
             car_reg_num=self.car_reg_num.strip(),
             start_date=self.start_date,
             end_date=self.end_date,
+            daily_rate=round(float(self.daily_rate), 2),
             total_price=total_price,
             status=self.status or RentalStatus.pending,
         )

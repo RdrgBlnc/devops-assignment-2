@@ -1,7 +1,9 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-RENTAL_COLUMNS = ("customer_id", "car_reg_num", "start_date", "end_date", "total_price", "status")
+RENTAL_COLUMNS = (
+    "customer_id", "car_reg_num", "start_date", "end_date", "daily_rate", "total_price", "status",
+)
 RENTAL_SELECT = "id, " + ", ".join(RENTAL_COLUMNS)
 RENTAL_FILTERS = ("status", "customer_id", "car_reg_num")
 RENTAL_UPDATABLE = ("status", "end_date", "total_price")

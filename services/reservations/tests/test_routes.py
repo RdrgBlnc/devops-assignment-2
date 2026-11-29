@@ -139,6 +139,7 @@ class TestCreateRental:
         body = response.get_json()
         assert response.headers["Location"] == f"/rentals/{body['id']}"
         assert body["total_price"] == 61.5          # 3 days x 20.50, from the vehicles service
+        assert body["daily_rate"] == 20.5           # the rate is kept with the rental
         assert body["status"] == "pending"
         assert vehicles.calls == ["A1"]
         assert "commit" in store.events
@@ -214,7 +215,7 @@ class TestChangeRental:
 
     def test_new_end_date_recalculates_the_price(self, client, store):
         store.add_rental(1, status="active", start_date="2026-12-01", end_date="2026-12-04",
-                         total_price=61.5)
+                         daily_rate=20.5, total_price=61.5)
         body = client.patch("/rentals/1", json={"end_date": "2026-12-06"}).get_json()
         assert (body["end_date"], body["total_price"]) == ("2026-12-06", 102.5)
 
