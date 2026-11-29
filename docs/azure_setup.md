@@ -66,10 +66,15 @@ $CLIENT_ID = az identity show -n $IDENTITY -g $RG --query clientId -o tsv
 $PRINCIPAL = az identity show -n $IDENTITY -g $RG --query principalId -o tsv
 $RG_ID     = az group show -n $RG --query id -o tsv
 
+# GitHub now puts the owner's and the repository's numeric ids in the token subject,
+# e.g. repo:RdrgBlnc@234140453/devops-assignment-2@1459963846:ref:refs/heads/main.
+# Copy the exact subject from the error of the first CD run if it differs.
+$SUBJECT = "repo:RdrgBlnc@234140453/devops-assignment-2@1459963846:ref:refs/heads/main"
+
 az identity federated-credential create --name github-main `
   --identity-name $IDENTITY --resource-group $RG `
   --issuer "https://token.actions.githubusercontent.com" `
-  --subject "repo:${REPO}:ref:refs/heads/main" `
+  --subject $SUBJECT `
   --audiences "api://AzureADTokenExchange"
 
 az role assignment create --assignee-object-id $PRINCIPAL --assignee-principal-type ServicePrincipal `
@@ -174,6 +179,16 @@ gh secret list --repo $REPO
 
 **Expect:** five secrets listed. Then close the PowerShell window, so the passwords are
 gone from memory.
+
+## 8. First deployment: make the two images public (once)
+
+Merging into `main` runs CI and then CD. If GitHub creates the image packages as private,
+Azure cannot pull them (it pulls without signing in), and the CD run stops at "Image can be
+pulled without signing in". In that case, once, for each of `ruta7-vehicles` and
+`ruta7-reservations`: GitHub → your profile → **Packages** → the package →
+**Package settings** → **Change visibility** → **Public**. Then open the failed CD run and
+click **Re-run failed jobs**. The images hold no secrets (no `.env`, and `DATABASE_URL` is
+only set in Azure). From then on every merge deploys with no manual step.
 
 ## What exists after this
 
