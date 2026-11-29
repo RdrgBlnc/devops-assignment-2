@@ -20,8 +20,8 @@ def add_customer(repo, name="Jane", surname="Doe", email="jane@example.com", loc
 def rental(customer_id, **overrides):
     data = {
         "customer_id": customer_id, "car_reg_num": "1HGCM82633A004352",
-        "start_date": "2026-11-01", "end_date": "2026-11-05", "total_price": 159.96,
-        "status": "pending",
+        "start_date": "2026-11-01", "end_date": "2026-11-05", "daily_rate": 39.99,
+        "total_price": 159.96, "status": "pending",
     }
     data.update(overrides)
     return data
@@ -194,3 +194,41 @@ class TestMigrations:
 
         assert [row["version"] for row in recorded][0].startswith("001_")
         assert apply_migrations(repo.conn, SERVICE_DIR / "migrations") == []
+
+
+class TestMigration002:
+    """002 adds rentals.daily_rate to a table that already holds rentals."""
+
+    def test_daily_rate_must_be_positive(self, repo):
+        with pytest.raises(pymssql.IntegrityError):
+            repo.insert_rental(rental(add_customer(repo), daily_rate=0))
+
+    def test_existing_rentals_are_kept_and_given_their_rate(self, database_at_001):
+        from conftest import SERVICE_DIR
+        from app.db import Database
+        from app.migrate import apply_migrations
+
+        conn = Database(database_at_001).connect(wait_s=30)
+        try:
+            cur = conn.cursor()
+            cur.execute("INSERT INTO customers (name, surname, email, location) "
+                        "VALUES ('Ana', 'Ruiz', 'ana@example.com', 'madrid')")
+            cur.execute(
+                "INSERT INTO rentals (customer_id, car_reg_num, start_date, end_date, total_price, "
+                "status) SELECT id, 'CAR1', '2026-11-01', '2026-11-04', 61.50, 'active' "
+                "FROM customers UNION ALL "
+                "SELECT id, 'CAR2', '2026-11-01', '2026-11-04', 100.00, 'pending' FROM customers"
+            )
+            conn.commit()
+
+            assert apply_migrations(conn, SERVICE_DIR / "migrations") == [
+                "002_rentals_daily_rate.sql"]
+
+            rows = ReservationRepository(conn).list_rentals()
+            assert [(r["car_reg_num"], r["total_price"], r["daily_rate"]) for r in rows] == [
+                ("CAR1", 61.5, 20.5),     # 61.50 / 3 days
+                ("CAR2", 100.0, 33.33),   # 100.00 / 3 = 33.333..., rounded
+            ]
+            assert [r["status"] for r in rows] == ["active", "pending"]  # rows unchanged
+        finally:
+            conn.close()

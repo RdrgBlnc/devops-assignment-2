@@ -25,9 +25,9 @@ SERVER_URL_ENV = "TEST_SQLSERVER_URL"
 TABLES = ("rentals", "customers")  # emptied before each test, children first
 
 
-@pytest.fixture(scope="session")
-def database_url():
-    """URL of a fresh, migrated database that is dropped when the test run ends."""
+def _throwaway_database(migrations_dir):
+    """Create a database on the test server, migrate it with migrations_dir, yield its URL,
+    and drop it afterwards."""
     server_url = os.environ.get(SERVER_URL_ENV)
     if not server_url:
         pytest.skip(f"{SERVER_URL_ENV} is not set: the database tests need a SQL Server")
@@ -44,7 +44,7 @@ def database_url():
         url = f"{server_url.rsplit('/', 1)[0]}/{name}"
         conn = Database(url).connect(wait_s=30)
         try:
-            apply_migrations(conn, SERVICE_DIR / "migrations")
+            apply_migrations(conn, migrations_dir)
         finally:
             conn.close()
         yield url
@@ -55,6 +55,23 @@ def database_url():
             f"DROP DATABASE [{name}] END"
         )
         admin.close()
+
+
+@pytest.fixture(scope="session")
+def database_url():
+    """URL of a fresh database with every migration applied, dropped at the end."""
+    yield from _throwaway_database(SERVICE_DIR / "migrations")
+
+
+@pytest.fixture
+def database_at_001(tmp_path):
+    """URL of a fresh database with only migration 001 applied, as production was before
+    002 was deployed. Used to test that 002 keeps and fills in the existing rows."""
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    source = SERVICE_DIR / "migrations" / "001_init.sql"
+    (folder / "001_init.sql").write_bytes(source.read_bytes())
+    yield from _throwaway_database(folder)
 
 
 @pytest.fixture
