@@ -71,3 +71,11 @@
 - Decision: CI runs on every pull request: lint, all tests against a SQL Server container with 70% coverage per service, the OpenAPI and system.yaml checks, and both image builds. CD deploys only after CI passed on main. The cross-seam test runs reservations against a small stand-in vehicles server started by the test.
 - Alternatives considered: Testing across the seam on the compose stack - rejected, it is slow and can't make vehicles time out on purpose.
 - Consequences: Every failure across the seam is tested on each run. The UI in a browser, Azure itself and load are not tested in CI; the post-deploy health check covers Azure.
+
+## [10]. Deliberately not built: a message broker for the transport queue
+- Date: 2026-11-29
+- Status: Decided
+- Context: A transport batch departs inside the request that adds its last vehicle, with a database lock so two requests can't send the same truck.
+- Decision: Keep the queue as rows in the vehicles database, with no Service Bus or background worker.
+- Alternatives considered: Azure Service Bus with a worker that departs batches - rejected, it is out of scope and adds a resource and a third process.
+- Consequences: Simple and free, but the request that fills a batch does all the work. A broker would be worth it if batches had to depart on a schedule, other systems needed to know when a vehicle moves, or there were several replicas.
