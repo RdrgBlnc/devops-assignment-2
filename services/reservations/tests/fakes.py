@@ -22,8 +22,8 @@ class FakeStore:
 
     def add_rental(self, rental_id, **overrides):
         row = {"id": rental_id, "customer_id": 1, "car_reg_num": "A1",
-               "start_date": "2026-12-01", "end_date": "2026-12-04", "total_price": 61.5,
-               "status": "pending"}
+               "start_date": "2026-12-01", "end_date": "2026-12-04", "daily_rate": 20.5,
+               "total_price": 61.5, "status": "pending"}
         row.update(overrides)
         self.rentals[rental_id] = row
         return row

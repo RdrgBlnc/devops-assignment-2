@@ -83,8 +83,19 @@ def test_values_are_typed(seed_dir):
     customers, rentals = [p for s, p in conn.statements if s.startswith("INSERT")]
     assert customers[:5] == [1, "Liam", "Hall", "liam@example.com", "sevilla"]
     assert customers[7] == "Núñez"
-    assert rentals == [5, 2, "VIN00000000000001", "2026-12-01", "2026-12-04", Decimal("60.99"),
-                       "pending"]
+    # daily_rate is not in the file: worked out as total / days, like migration 002
+    assert rentals == [5, 2, "VIN00000000000001", "2026-12-01", "2026-12-04", Decimal("20.33"),
+                       Decimal("60.99"), "pending"]
+
+
+def test_a_daily_rate_in_the_file_is_used_as_it_is(tmp_path):
+    (tmp_path / "rentals.csv").write_text(
+        "id,customer_id,car_reg_num,start_date,end_date,daily_rate,total_price,status\n"
+        "5,2,VIN1,2026-12-01,2026-12-04,21.00,60.99,pending\n", encoding="utf-8")
+    conn = FakeConnection()
+    load_seed(conn, tmp_path)
+    rentals = [p for s, p in conn.statements if s.startswith("INSERT INTO rentals")][0]
+    assert rentals[5] == Decimal("21.00")
 
 
 def test_tables_with_rows_are_left_alone(seed_dir):

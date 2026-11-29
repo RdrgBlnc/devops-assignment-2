@@ -126,7 +126,7 @@ class TestSuccessfulBuild:
         rental = valid_builder.build()
         assert rental == Rental(
             customer_id=1, car_reg_num=REG_NUM, start_date=days(1), end_date=days(5),
-            total_price=80.0, status=RentalStatus.pending,
+            daily_rate=20.0, total_price=80.0, status=RentalStatus.pending,
         )
 
     def test_total_price_is_days_times_daily_rate(self, valid_builder):
@@ -203,18 +203,30 @@ class TestRentalStatus:
 # ---------------------------------------------------------------------------
 
 class TestNewTotalPrice:
-    def test_longer_rental_costs_more_at_the_same_rate(self):
-        # 3 days for 61.50 is 20.50 a day; 5 days is 102.50
-        assert new_total_price(61.5, days(1), days(4), days(6)) == 102.5
+    def test_longer_rental_costs_more_at_the_booked_rate(self):
+        assert new_total_price(20.5, days(1), days(6)) == 102.5  # 5 days x 20.50
 
     def test_shorter_rental_costs_less(self):
-        assert new_total_price(61.5, days(1), days(4), days(2)) == 20.5
+        assert new_total_price(20.5, days(1), days(2)) == 20.5
+
+    def test_the_booked_rate_is_used_exactly(self):
+        """Before migration 002 the rate was worked out from total / days, which can be off
+        by a cent (100.00 over 3 days); now the stored rate is used."""
+        assert new_total_price(33.33, days(1), days(4)) == 99.99
 
     @pytest.mark.parametrize("new_end", [days(1), days(0)])
     def test_new_end_must_be_after_start(self, new_end):
         with pytest.raises(ValueError, match="end_date must be after start_date"):
-            new_total_price(61.5, days(1), days(4), new_end)
+            new_total_price(20.5, days(1), new_end)
 
     def test_too_long_is_refused(self):
         with pytest.raises(ValueError, match="too large"):
-            new_total_price(MAX_TOTAL_PRICE, days(1), days(2), days(10))
+            new_total_price(MAX_TOTAL_PRICE, days(1), days(10))
+
+
+class TestBookedRate:
+    def test_rental_keeps_the_rate_it_was_booked_at(self, valid_builder):
+        assert valid_builder.build().daily_rate == 20.0
+
+    def test_rate_is_rounded_to_cents(self, valid_builder):
+        assert valid_builder.with_daily_rate(33.333).build().daily_rate == 33.33

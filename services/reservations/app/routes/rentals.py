@@ -150,6 +150,7 @@ def create_rental():
             "car_reg_num": rental.car_reg_num,
             "start_date": rental.start_date.isoformat(),
             "end_date": rental.end_date.isoformat(),
+            "daily_rate": rental.daily_rate,
             "total_price": rental.total_price,
             "status": rental.status.value,
         })
@@ -205,8 +206,7 @@ def update_rental(rental_id):
             )
         try:
             fields["total_price"] = new_total_price(
-                rental["total_price"], date.fromisoformat(rental["start_date"]),
-                date.fromisoformat(rental["end_date"]), new_end,
+                rental["daily_rate"], date.fromisoformat(rental["start_date"]), new_end
             )
         except ValueError as error:
             raise ApiError(400, "invalid_rental", str(error))
