@@ -1,0 +1,120 @@
+# Continuous integration: runs on every pull request into main and every push to main.
+# For each service: lint, then the full test suite against a real SQL Server, failing
+# below 70% coverage. Then both images are built (not pushed: that is the CD workflow).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [vehicles, reservations]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # the same Python as the Dockerfiles
+          cache: pip
+          cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: flake8 app tests
+
+      # A throwaway SQL Server for the repository tests. Its password is generated here,
+      # for this run only, so no password is written in the repository.
+      - name: Start SQL Server
+        run: |
+          password="Ci$(openssl rand -hex 16)Aa1"
+          echo "::add-mask::$password"
+          docker run -d --name sql -p 1433:1433 \
+            -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$password" \
+            mcr.microsoft.com/mssql/server:2022-latest
+          for i in $(seq 1 60); do
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$password" \
+                 -C -Q "SELECT 1" > /dev/null 2>&1; then
+              echo "SQL Server is ready after ${i}x2 s"
+              echo "TEST_SQLSERVER_URL=mssql+pymssql://sa:${password}@localhost:1433/master" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs sql
+          echo "SQL Server did not start in 120 s" && exit 1
+
+      - name: Test with coverage (fails below 70%)
+        run: pytest --cov --cov-report=term-missing --cov-report=xml -ra
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.service }}"
+            echo '```'
+            coverage report --skip-covered 2>/dev/null | tail -15
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.service }}
+          path: services/${{ matrix.service }}/coverage.xml
+          if-no-files-found: ignore
+
+  ui:
+    name: Check UI scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: JavaScript syntax
+        run: for f in ui/js/*.js; do node --check "$f"; done
+      - name: write_ui_config.py produces a valid config.js
+        run: |
+          python3 tools/write_ui_config.py --out /tmp/config.js \
+            --vehicles-url https://vehicles.example.azurecontainerapps.io \
+            --reservations-url https://reservations.example.azurecontainerapps.io
+          node --check /tmp/config.js
+
+  build:
+    name: Build ${{ matrix.service }} image
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        service: [vehicles, reservations]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t ruta7-${{ matrix.service }}:${{ github.sha }} services/${{ matrix.service }}
+      - name: Image runs as a non-root user
+        run: |
+          user=$(docker image inspect --format '{{.Config.User}}' ruta7-${{ matrix.service }}:${{ github.sha }})
+          echo "image user: $user"
+          test -n "$user" && test "$user" != "root" && test "$user" != "0"
