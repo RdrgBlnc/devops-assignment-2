@@ -1,5 +1,5 @@
 -- Azure SQL, run once in EACH service database during the initial setup
--- (docs/azure_setup.md), with DB_USER and DB_PASSWORD set to that service's user.
+-- (README, "Initial Azure setup"), with DB_USER and DB_PASSWORD set to that service's user.
 -- A contained user: it exists only inside this database, so it cannot reach the other
 -- service's database or the server. Its roles are only what the service needs: create and
 -- change its own tables (migrations), read and write rows. Safe to run again.
