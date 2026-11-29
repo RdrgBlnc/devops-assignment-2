@@ -105,9 +105,12 @@ az sql db list --server $SQL --resource-group $RG `
 **Expect:** both databases listed with `free` = `True`. If `--use-free-limit` is rejected,
 update the CLI (`az upgrade`) and check `az sql db create --help`.
 
-## 5. One login per service, each with access to its own database only
+## 5. One contained user per service database
 
-The login scripts are in `db/azure/`. Your own IP is allowed only for this step.
+Each service connects as a contained user: it exists only inside its own database, so it
+cannot reach the other service's database or the server, and it has only the roles the
+service needs (`db_ddladmin` for the migrations, `db_datareader`, `db_datawriter`). The
+script is `db/azure/02_database_user.sql`. Your own IP is allowed only for this step.
 
 ```powershell
 $MY_IP = (Invoke-RestMethod https://api.ipify.org)
@@ -117,24 +120,31 @@ az sql server firewall-rule create --server $SQL --resource-group $RG `
 # sqlcmd from the SQL Server image, so nothing needs installing
 $SQLCMD = @("run", "--rm", "-v", "${PWD}/db/azure:/scripts:ro",
             "mcr.microsoft.com/mssql/server:2022-latest", "/opt/mssql-tools18/bin/sqlcmd",
-            "-S", "$SQL.database.windows.net", "-b")
+            "-S", "$SQL.database.windows.net", "-l", "60", "-b")
 $ADMIN  = @("-U", "ruta7admin", "-P", $SQL_ADMIN_PASSWORD)
 
-docker @SQLCMD @ADMIN -d master -i /scripts/01_logins.sql `
-  -v "VEHICLES_DB_PASSWORD=$VEHICLES_DB_PASSWORD" "RESERVATIONS_DB_PASSWORD=$RESERVATIONS_DB_PASSWORD"
-docker @SQLCMD @ADMIN -d "$PREFIX-vehicles-db" -i /scripts/02_database_user.sql -v LOGIN=vehicles_app
-docker @SQLCMD @ADMIN -d "$PREFIX-reservations-db" -i /scripts/02_database_user.sql -v LOGIN=reservations_app
+docker @SQLCMD @ADMIN -d "$PREFIX-vehicles-db" -i /scripts/02_database_user.sql `
+  -v DB_USER=vehicles_app "DB_PASSWORD=$VEHICLES_DB_PASSWORD"
+docker @SQLCMD @ADMIN -d "$PREFIX-reservations-db" -i /scripts/02_database_user.sql `
+  -v DB_USER=reservations_app "DB_PASSWORD=$RESERVATIONS_DB_PASSWORD"
 
-# check: each login opens its own database and is refused on the other one
+# check: each user opens its own database and is refused on the other one
 docker @SQLCMD -U vehicles_app -P $VEHICLES_DB_PASSWORD -d "$PREFIX-vehicles-db" -Q "SELECT DB_NAME()"
+docker @SQLCMD -U reservations_app -P $RESERVATIONS_DB_PASSWORD -d "$PREFIX-reservations-db" -Q "SELECT DB_NAME()"
 docker @SQLCMD -U vehicles_app -P $VEHICLES_DB_PASSWORD -d "$PREFIX-reservations-db" -Q "SELECT DB_NAME()"
 
 az sql server firewall-rule delete --server $SQL --resource-group $RG --name setup-temporary
 ```
 
-**Expect:** the first check prints the vehicles database name; the second fails with
-`Cannot open database ... requested by the login`. The first connection can take up to a
-minute while the database resumes; run it again if it times out.
+**Expect:** the first two checks print their own database's name; the third fails with
+`Login failed for user 'vehicles_app'` (the user does not exist in that database). The
+first connection can take up to a minute while the database resumes.
+
+**Changed on 29 Nov 2026.** Until then each service used a server login mapped to a
+database user with `db_owner`. The switch to contained users was done by running
+`02_database_user.sql` as above (it drops the old login-mapped user first), then
+`03_drop_server_logins.sql` against `master`, then updating the two `DATABASE_URL`
+secrets (step 7) and redeploying. No table or row was touched.
 
 ## 6. Container Apps environment and UI storage
 
