@@ -3,30 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rental Details — Ruta7</title>
+  <title>Rental Contract — Enterprise</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,600;1,500&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../css/style.css">
 </head>
-<body class="theme-customer">
+<body class="theme-enterprise">
 <main class="page">
   <div class="wrap wrap--narrow">
-    <a class="back" href="dashboard.html">← Back to dashboard</a>
+    <a class="back" href="rental_list.html">← Back to contracts</a>
     <div id="message" role="alert"></div>
     <div id="rental" class="card" hidden>
-      <div class="topbar">
-        <h1 id="heading" class="title"></h1>
-        <span id="status" class="badge"></span>
-      </div>
-      <dl id="facts" class="facts"></dl>
+      <h1 id="heading" class="title"></h1>
+      <p id="info" class="muted"></p>
       <form id="form" class="stack" style="margin-top:1.5rem">
-        <h3>Change the return date</h3>
-        <div class="field"><label for="end">End date</label><input id="end" name="end_date" type="date" required></div>
-        <div>
-          <button id="save" class="btn" type="submit">Update rental</button>
-          <button id="cancel" class="btn btn--danger" type="button" style="margin-left:.75rem">Cancel rental</button>
-        </div>
+        <div class="field"><label>Contract status</label><select name="status"></select></div>
+        <div class="field"><label>Return / end date</label><input name="end_date" type="date" required></div>
+        <p id="total" class="muted"></p>
+        <div><button class="btn" type="submit">Save contract updates</button></div>
       </form>
     </div>
   </div>
@@ -35,47 +30,31 @@
 <script src="../js/api.js"></script>
 <script src="../js/ui.js"></script>
 <script>
-const { h, money, capitalize, param, guarded, showOk, customerSession } = Ruta7;
-const customer = customerSession.require();
-if (customer) guarded(async () => {
-  let rental = await Ruta7Api.reservations.rental(param("id"));
-  if (rental.customer_id !== customer.id) throw new Error("This rental belongs to another customer.");
-  const box = document.getElementById("rental");
+const { money, param, guarded, fillSelect, showOk } = Ruta7;
+guarded(async () => {
+  const [meta, first] = await Promise.all([Ruta7Api.reservations.meta(), Ruta7Api.reservations.rental(param("id"))]);
+  let rental = first;
   const form = document.getElementById("form");
+  fillSelect(form.elements.status, meta.rental_statuses);
   function render() {
-    document.getElementById("heading").textContent = "Rental #" + rental.id;
-    const badge = document.getElementById("status");
-    badge.textContent = capitalize(rental.status);
-    badge.className = "badge " + (rental.status === "canceled" ? "badge--bad" : rental.status === "pending" ? "badge--wait" : "badge--ok");
-    const facts = document.getElementById("facts");
-    facts.replaceChildren();
-    [["Vehicle", rental.car_reg_num], ["Start", rental.start_date], ["End", rental.end_date], ["Total", money(rental.total_price)]]
-      .forEach(([k, v]) => facts.append(h("div", {}, h("dt", {}, k), h("dd", {}, v))));
+    document.getElementById("heading").textContent = "Update rental #" + rental.id;
+    document.getElementById("info").textContent = "Customer " + rental.customer_id + " | Vehicle " + rental.car_reg_num + " | " + rental.start_date + " to " + rental.end_date;
+    document.getElementById("total").textContent = "Total price: " + money(rental.total_price) + " (recalculated when the end date changes)";
+    form.elements.status.value = rental.status;
     form.elements.end_date.value = rental.end_date;
-    const closed = rental.status === "returned" || rental.status === "canceled";
-    form.hidden = closed;
-    box.hidden = false;
+    document.getElementById("rental").hidden = false;
   }
   render();
-  // Vehicle name from the vehicles service; the page works without it when that service is down.
-  Ruta7Api.vehicles.get(rental.car_reg_num).then((v) => {
-    const dd = document.querySelector("#facts dd");
-    if (dd) dd.textContent = v.brand + " " + v.model + " (" + rental.car_reg_num + ")";
-  }).catch(() => {});
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     guarded(async () => {
-      rental = await Ruta7Api.reservations.updateRental(rental.id, { end_date: form.elements.end_date.value });
+      const changes = {};
+      if (form.elements.status.value !== rental.status) changes.status = form.elements.status.value;
+      if (form.elements.end_date.value !== rental.end_date) changes.end_date = form.elements.end_date.value;
+      if (!Object.keys(changes).length) { showOk("Nothing to change."); return; }
+      rental = await Ruta7Api.reservations.updateRental(rental.id, changes);
       render();
-      showOk("Rental updated. New total: " + money(rental.total_price) + ".");
-    });
-  });
-  document.getElementById("cancel").addEventListener("click", () => {
-    if (!window.confirm("Cancel this rental?")) return;
-    guarded(async () => {
-      rental = await Ruta7Api.reservations.cancelRental(rental.id, customer.id);
-      render();
-      showOk("Rental canceled.");
+      showOk("Contract updated.");
     });
   });
 });
